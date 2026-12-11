@@ -3,11 +3,13 @@ package dev.packingdustry.frogofwar
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.location.Location
-import android.location.LocationListener
-import android.location.LocationManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -22,30 +24,24 @@ import org.osmdroid.util.GeoPoint
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
-import java.io.File
 
-class MainActivity : AppCompatActivity(), LocationListener {
+class MainActivity : AppCompatActivity() {
 
     private lateinit var mapView: MapView
     private lateinit var fogOverlay: FogOfWarOverlay
     private lateinit var locationOverlay: MyLocationNewOverlay
-    private lateinit var locationManager: LocationManager
-
-    private val visitedPoints = mutableListOf<GeoPoint>()
-    private var currentRadius = 50f // Rayon par défaut en mètres
-    private val minDistanceBetweenPoints = 10f // Enregistre un point tous les 10m minimum
+    private var currentRadius = 50f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // IMPORTANT : Configuration d'osmdroid (User-Agent obligatoire pour télécharger les tuiles OSM)
         Configuration.getInstance().userAgentValue = packageName
         setContentView(R.layout.activity_main)
 
-        // 1. Charger les données locales (préférences + historique des lieux visités)
+        // 1. Charger les préférences et les points enregistrés
         val prefs = getSharedPreferences("FogPrefs", Context.MODE_PRIVATE)
         currentRadius = prefs.getFloat("discovery_radius", 50f)
-        loadVisitedPointsLocally()
+        LocationTrackingService.loadVisitedPointsLocally(filesDir)
 
         // 2. Configurer la carte OpenStreetMap
         mapView = findViewById(R.id.mapView)
@@ -53,100 +49,109 @@ class MainActivity : AppCompatActivity(), LocationListener {
         mapView.setMultiTouchControls(true)
         mapView.controller.setZoom(16.0)
 
-        // 3. Ajouter le calque de Brouillard de Guerre
-        fogOverlay = FogOfWarOverlay(visitedPoints, currentRadius)
+        // 3. Ajouter le calque de Brouillard de Guerre relié à la liste du Service
+        fogOverlay = FogOfWarOverlay(LocationTrackingService.visitedPoints, currentRadius)
         mapView.overlays.add(fogOverlay)
 
-        // 4. Ajouter le petit curseur de position de l'utilisateur (au-dessus du brouillard)
+        // 4. Curseur de position actuelle
         locationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), mapView)
         locationOverlay.enableMyLocation()
         mapView.overlays.add(locationOverlay)
 
-        // Centrer sur le dernier point connu au démarrage (ou Paris par défaut)
-        if (visitedPoints.isNotEmpty()) {
-            mapView.controller.setCenter(visitedPoints.last())
+        if (LocationTrackingService.visitedPoints.isNotEmpty()) {
+            mapView.controller.setCenter(LocationTrackingService.visitedPoints.last())
         } else {
             mapView.controller.setCenter(GeoPoint(48.8566, 2.3522))
         }
 
-        // 5. Boutons de l'interface
+        // Rafraîchir la carte dès que le service enregistre un nouveau point
+        LocationTrackingService.onNewPointAdded = {
+            runOnUiThread { mapView.invalidate() }
+        }
+
+        // 5. Boutons
         findViewById<Button>(R.id.btnCenter).setOnClickListener {
-            locationOverlay.myLocation?.let {
-                mapView.controller.animateTo(it)
-            }
+            locationOverlay.myLocation?.let { mapView.controller.animateTo(it) }
         }
 
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
             showRadiusSettingsDialog()
         }
 
-        // 6. Vérifier et demander la permission GPS
-        checkLocationPermission()
+        // 6. Vérifier les permissions et lancer le service H24
+        checkPermissionsAndStartService()
     }
 
-    // --- GESTION DU GPS ---
-    private fun checkLocationPermission() {
+    private fun checkPermissionsAndStartService() {
+        val permissionsNeeded = mutableListOf<String>()
+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
             != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION),
-                100
-            )
+            permissionsNeeded.add(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                permissionsNeeded.add(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+
+        if (permissionsNeeded.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, permissionsNeeded.toTypedArray(), 100)
         } else {
-            startLocationUpdates()
+            onBasePermissionsGranted()
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startLocationUpdates() {
-        locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
-        // Mise à jour toutes les 2 secondes ou tous les 5 mètres
-        locationManager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 2000L, 5f, this)
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == 100 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            startLocationUpdates()
+    private fun onBasePermissionsGranted() {
+        // 1. Lancer le service GPS H24
+        val serviceIntent = Intent(this, LocationTrackingService::class.java)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(serviceIntent)
+        } else {
+            startService(serviceIntent)
         }
-    }
 
-    override fun onLocationChanged(location: Location) {
-        val newPoint = GeoPoint(location.latitude, location.longitude)
-
-        // Vérifier si on a suffisamment bougé depuis le dernier point enregistré
-        // (évite de saturer la mémoire quand on reste immobile)
-        if (visitedPoints.isEmpty() || visitedPoints.last().distanceToAsDouble(newPoint) >= minDistanceBetweenPoints) {
-            visitedPoints.add(newPoint)
-            savePointLocally(newPoint)
-            mapView.invalidate() // Redessine la carte et dissipe le brouillard
+        // 2. Demander la localisation "Toujours autoriser" (Arrière-plan) sur Android 10+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
+                    101
+                )
+            }
         }
+
+        // 3. Demander de désactiver les restrictions de batterie pour tourner en veille H24
+        requestIgnoreBatteryOptimizations()
     }
 
-    // --- SAUVEGARDE LOCALE (100% hors-ligne / interne) ---
-    private fun savePointLocally(point: GeoPoint) {
-        val file = File(filesDir, "visited_points.csv")
-        file.appendText("${point.latitude},${point.longitude}\n")
-    }
-
-    private fun loadVisitedPointsLocally() {
-        val file = File(filesDir, "visited_points.csv")
-        if (!file.exists()) return
-
-        file.forEachLine { line ->
-            val parts = line.split(",")
-            if (parts.size == 2) {
-                val lat = parts[0].toDoubleOrNull()
-                val lon = parts[1].toDoubleOrNull()
-                if (lat != null && lon != null) {
-                    visitedPoints.add(GeoPoint(lat, lon))
+    @SuppressLint("BatteryLife")
+    private fun requestIgnoreBatteryOptimizations() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
                 }
+                startActivity(intent)
             }
         }
     }
 
-    // --- PARAMÈTRES (Réglage du rayon) ---
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+                == PackageManager.PERMISSION_GRANTED) {
+                onBasePermissionsGranted()
+            }
+        }
+    }
+
     private fun showRadiusSettingsDialog() {
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -159,11 +164,11 @@ class MainActivity : AppCompatActivity(), LocationListener {
         }
 
         val seekBar = SeekBar(this).apply {
-            max = 500 // Jusqu'à 500m
+            max = 500
             progress = currentRadius.toInt()
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val validProgress = progress.coerceAtLeast(10) // Minimum 10m
+                    val validProgress = progress.coerceAtLeast(10)
                     label.text = "Rayon de découverte : $validProgress mètres"
                 }
                 override fun onStartTrackingTouch(seekBar: SeekBar?) {}
@@ -181,27 +186,30 @@ class MainActivity : AppCompatActivity(), LocationListener {
                 currentRadius = seekBar.progress.coerceAtLeast(10).toFloat()
                 fogOverlay.discoveryRadiusMeters = currentRadius
 
-                // Sauvegarder dans les préférences
                 getSharedPreferences("FogPrefs", Context.MODE_PRIVATE)
                     .edit()
                     .putFloat("discovery_radius", currentRadius)
                     .apply()
 
-                // Rafraîchir la carte immédiatement
                 mapView.invalidate()
             }
             .setNegativeButton("Annuler", null)
             .show()
     }
 
-    // --- CYCLE DE VIE DE LA CARTE ---
     override fun onResume() {
         super.onResume()
         mapView.onResume()
+        mapView.invalidate() // Affiche tous les points découverts pendant que l'app était fermée
     }
 
     override fun onPause() {
         super.onPause()
         mapView.onPause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        LocationTrackingService.onNewPointAdded = null
     }
 }
