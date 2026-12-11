@@ -12,7 +12,7 @@ class FogOfWarOverlay(
 
     // Peinture pour le brouillard (noir à ~85% d'opacité)
     private val fogPaint = Paint().apply {
-        color = Color.argb(220, 15, 15, 20)
+        color = Color.argb(250, 15, 15, 20)
         style = Paint.Style.FILL
     }
 
