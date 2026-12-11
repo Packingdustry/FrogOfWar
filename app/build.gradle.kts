@@ -1,32 +1,45 @@
-<?xml version="1.0" encoding="utf-8"?>
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
-android:layout_width="match_parent"
-android:layout_height="match_parent">
+plugins {
+    alias(libs.plugins.android.application)
+}
 
-<!-- La carte OpenStreetMap -->
-<org.osmdroid.views.MapView
-android:id="@+id/mapView"
-android:layout_width="match_parent"
-android:layout_height="match_parent" />
+android {
+    namespace = "dev.packingdustry.frogofwar"
+    compileSdk {
+        version = release(37)
+    }
 
-<!-- Bouton Paramètres (Rayon) -->
-<Button
-android:id="@+id/btnSettings"
-android:layout_width="wrap_content"
-android:layout_height="wrap_content"
-android:text="⚙️ Rayon"
-android:layout_alignParentTop="true"
-android:layout_alignParentEnd="true"
-android:layout_margin="16dp" />
+    defaultConfig {
+        applicationId = "dev.packingdustry.frogofwar"
+        minSdk = 35
+        targetSdk = 37
+        versionCode = 1
+        versionName = "1.0"
 
-<!-- Bouton Recentrer GPS -->
-<Button
-android:id="@+id/btnCenter"
-android:layout_width="wrap_content"
-android:layout_height="wrap_content"
-android:text="📍 Ma position"
-android:layout_alignParentBottom="true"
-android:layout_alignParentEnd="true"
-android:layout_margin="16dp" />
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
 
-</RelativeLayout>
+    buildTypes {
+        release {
+            optimization {
+                enable = true
+                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.activity.ktx)
+    implementation(libs.androidx.appcompat)
+    implementation(libs.androidx.constraintlayout)
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.material)
+    testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.espresso.core)
+    androidTestImplementation(libs.androidx.junit)
+    implementation("org.osmdroid:osmdroid-android:6.1.18")
+}
